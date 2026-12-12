@@ -206,16 +206,33 @@ class SettingsStoreTest(unittest.TestCase):
             self.assertNotIn("unknown", loaded)
 
 
+def load_tray():
+    loader = importlib.machinery.SourceFileLoader("gaze_tray", os.path.join(HERE, "gaze_tray.pyw"))
+    tray = importlib.util.module_from_spec(importlib.util.spec_from_loader("gaze_tray", loader))
+    loader.exec_module(tray)
+    return tray
+
+
 class TrayIconTest(unittest.TestCase):
     def test_icons_render(self):
-        path = os.path.join(HERE, "gaze_tray.pyw")
-        loader = importlib.machinery.SourceFileLoader("gaze_tray", path)
-        tray = importlib.util.module_from_spec(importlib.util.spec_from_loader("gaze_tray", loader))
-        loader.exec_module(tray)
+        tray = load_tray()
         for status in ("active", "paused", "no face", "calibrating", "unknown"):
             self.assertEqual(tray.make_icon(status).size, (64, 64))
         for side in "LR":
             self.assertEqual(tray.make_arrow(side, "active").size, (64, 64))
+
+    def test_menu_rebuilt_only_when_it_opens(self):
+        """Rebuilding the native menu while it is open breaks its hover highlight."""
+        tray = load_tray()
+        app = tray.App()
+        with mock.patch.object(type(app.icon), "_update_menu") as rebuild, \
+                mock.patch.object(tray.pystray.Icon, "_on_notify"):
+            app.refresh()                                   # status changes must not rebuild it
+            app.engine.status = "no face"
+            app.refresh()
+            rebuild.assert_not_called()
+            app.icon._on_notify(0, tray.WM_RBUTTONUP)        # right-click: rebuild, then show
+            rebuild.assert_called_once()
 
 
 if __name__ == "__main__":

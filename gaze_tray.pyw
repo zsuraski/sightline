@@ -63,6 +63,20 @@ def make_arrow(side, status, dry=False):
 
 
 # ---------------------------------------------------------------- app
+WM_RBUTTONUP = 0x0205
+
+
+class TrayIcon(pystray.Icon):
+    """Rebuilds the menu only at the moment it opens. pystray's update_menu() destroys and recreates the
+    native menu, and doing that while the menu is open kills its hover highlight; rebuilding on
+    right-click still shows the current status and face-found rate."""
+
+    def _on_notify(self, wparam, lparam):
+        if lparam == WM_RBUTTONUP:
+            self._update_menu()
+        super()._on_notify(wparam, lparam)
+
+
 class App:
     def __init__(self):
         self.s = store.load()
@@ -70,7 +84,7 @@ class App:
         self.engine.on_switch = self.flash_arrow
         self._flash_until = 0.0
         self.mtime = store.mtime()
-        self.icon = pystray.Icon("GazeSwitch", make_icon("starting"), "Gaze Switch - starting", menu=self.menu())
+        self.icon = TrayIcon("GazeSwitch", make_icon("starting"), "Gaze Switch - starting", menu=self.menu())
 
     def apply(self, s):
         for key in store.DEFAULTS:
@@ -110,7 +124,6 @@ class App:
                     self.s = new
                     self.apply(new)
                     log.info("settings: " + ", ".join(f"{k}={v}" for k, v in changed.items()))
-            self.icon.update_menu()  # keep the "Face found" line current
             time.sleep(0.5)
 
     def flash_arrow(self, side):
@@ -132,7 +145,6 @@ class App:
             self.s["preview"] = self.engine.preview
             store.save(self.s)
             self.mtime = store.mtime()
-        self.icon.update_menu()
 
     def notify(self, msg):
         log.info(msg)
