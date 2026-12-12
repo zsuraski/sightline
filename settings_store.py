@@ -43,6 +43,32 @@ def startup_command():
     return f'"{launcher()}" "{os.path.join(HERE, "gaze_tray.pyw")}"'
 
 
+START_MENU_LINK = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs",
+                               "Gaze Switch.lnk")
+
+
+def start_menu_enabled():
+    return os.path.exists(START_MENU_LINK)
+
+
+def set_start_menu(on):
+    """Add or remove a "Gaze Switch" shortcut in the Start menu (for this user only)."""
+    if not on:
+        if os.path.exists(START_MENU_LINK):
+            os.remove(START_MENU_LINK)
+        return
+    import subprocess
+    import icons
+    # Values travel as environment variables, so paths with spaces or quotes need no escaping.
+    env = dict(os.environ, GS_LINK=START_MENU_LINK, GS_TARGET=launcher(),
+               GS_ARGS=f'"{os.path.join(HERE, "gaze_tray.pyw")}"', GS_DIR=HERE, GS_ICON=icons.ensure_ico())
+    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:GS_LINK); "
+              "$s.TargetPath = $env:GS_TARGET; $s.Arguments = $env:GS_ARGS; $s.WorkingDirectory = $env:GS_DIR; "
+              "$s.IconLocation = $env:GS_ICON; $s.Description = 'Focus the window you are looking at'; $s.Save()")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env, check=True,
+                   creationflags=0x08000000)  # CREATE_NO_WINDOW
+
+
 def startup_enabled():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:

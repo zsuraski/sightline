@@ -86,6 +86,7 @@ All settings apply immediately and are saved in `settings.json`.
 | Show live camera preview | off | Small preview with the left/right indicator and face-found rate |
 | Dry run | off | Report what it would switch to, but never switch |
 | Start with Windows | off | Adds a per-user startup entry (`HKCU\...\Run\GazeSwitch`) |
+| Shortcut in the Start menu | off | Adds "Gaze Switch" to your Start menu, to start it on demand |
 
 ### Console version
 

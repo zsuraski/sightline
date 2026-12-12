@@ -82,6 +82,11 @@ class SettingsWindow:
                         command=lambda: store.set_startup(self.startup.get())).grid(
             row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
+        self.start_menu = tk.BooleanVar(value=store.start_menu_enabled())
+        ttk.Checkbutton(frm, text="Shortcut in the Start menu", variable=self.start_menu,
+                        command=lambda: store.set_start_menu(self.start_menu.get())).grid(
+            row=row, column=0, columnspan=3, sticky="w", pady=2)
+        row += 1
 
         ttk.Label(frm, text="Recalibrate and Pause are in the tray icon's menu. Ctrl+Alt+G pauses from anywhere.",
                   foreground="#666").grid(row=row, column=0, columnspan=3, sticky="w", pady=(10, 0))
