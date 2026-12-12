@@ -222,6 +222,28 @@ class WindowSwitcher:
 
 
 # ================================================================ OpenCV window helpers
+user32.LoadImageW.restype = wt.HANDLE
+user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+_icons = {}
+
+
+def set_window_icon(title):
+    """Give one of our OpenCV windows the Gaze Switch eye instead of the default Windows icon."""
+    hwnd = user32.FindWindowW(None, title)
+    if not hwnd:
+        return
+    if not _icons:
+        import icons
+        path = icons.ensure_ico()
+        for which, metric in ((0, 49), (1, 11)):  # ICON_SMALL: SM_CXSMICON, ICON_BIG: SM_CXICON
+            size = user32.GetSystemMetrics(metric)
+            _icons[which] = user32.LoadImageW(None, path, 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+    for which, hicon in _icons.items():
+        if hicon:
+            user32.SendMessageW(hwnd, 0x0080, which, hicon)  # WM_SETICON
+
+
+
 def window_open(name):
     """False once the user closed the window with X (OpenCV would otherwise silently re-create it)."""
     try:
@@ -323,6 +345,7 @@ def calibrate(tr):
     cv2.namedWindow(CALWIN, cv2.WINDOW_NORMAL)
     cv2.setWindowProperty(CALWIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
     cv2.setWindowProperty(CALWIN, cv2.WND_PROP_TOPMOST, 1)
+    set_window_icon(CALWIN)
     samples = {"L": [], "R": []}
     try:
         for i, (side, fx) in enumerate([("L", 0.25), ("R", 0.75), ("L", 0.25), ("R", 0.75)]):
@@ -574,6 +597,7 @@ class Engine:
         if first:
             cv2.namedWindow(PREVIEW, cv2.WINDOW_AUTOSIZE)
             cv2.setWindowProperty(PREVIEW, cv2.WND_PROP_TOPMOST, 1)
+            set_window_icon(PREVIEW)
             l, _, r, b = work_area()
             cv2.moveWindow(PREVIEW, (l + r) // 2 - 160, b - 300)  # bottom middle, over the split
         small = cv2.resize(frame, (320, 240))

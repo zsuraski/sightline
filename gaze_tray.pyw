@@ -14,29 +14,15 @@ os.chdir(HERE)
 sys.path.insert(0, HERE)
 
 import pystray
-from PIL import Image, ImageDraw
+from PIL import ImageDraw
 import gaze_switch as gs
 import settings_store as store
+from icons import make_icon
 
 log = logging.getLogger("gaze")
 
+
 # ---------------------------------------------------------------- icon
-COLOURS = {"active": (46, 204, 113), "dry run": (46, 204, 113), "paused": (140, 140, 140),
-           "idle (no split)": (140, 140, 140), "no face": (230, 126, 34), "camera busy": (230, 126, 34),
-           "calibrating": (52, 152, 219)}
-
-
-def make_icon(status):
-    c = COLOURS.get(status, (200, 200, 200))
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.ellipse((2, 14, 62, 50), fill=(250, 250, 250), outline=(40, 40, 40), width=3)  # eye
-    d.ellipse((20, 14, 44, 50), fill=c)                                               # iris
-    d.ellipse((27, 25, 37, 39), fill=(20, 20, 20))                                    # pupil
-    if status == "paused":
-        d.line((6, 58, 58, 6), fill=(200, 40, 40), width=6)
-    return img
-
 
 def _dark_taskbar():
     try:

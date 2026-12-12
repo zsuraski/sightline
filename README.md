@@ -103,7 +103,7 @@ In the preview: **C** recalibrates, **Space** pauses, **Q**, **Esc** or the wind
 
 Windows names tray icons after the program that runs them, which would normally be "Python".
 `start_tray.bat` runs `make_exe.py` once. That script copies the windowed Python interpreter into
-`.venv\Scripts\GazeSwitch.exe` and renames it in its version info. Run `make_exe.py` again after
+`.venv\Scripts\GazeSwitch.exe`, renames it in its version info, and gives it the eye icon. Run `make_exe.py` again after
 upgrading Python.
 
 ## Files
@@ -115,6 +115,7 @@ upgrading Python.
 | `gaze_settings.pyw` | Settings window |
 | `settings_store.py` | Settings file and start-with-Windows entry |
 | `make_exe.py` | Creates `GazeSwitch.exe` (see above) |
+| `icons.py`, `gaze_switch.ico` | The eye icon: tray images and the icon of its windows and exe |
 | `face_landmarker.task` | MediaPipe face model (Apache 2.0, see `THIRD_PARTY_NOTICES.md`) |
 | `start_tray.bat`, `run.bat` | Launchers that also set up the environment on first run |
 | `tests/` | Automated tests (no webcam needed) |

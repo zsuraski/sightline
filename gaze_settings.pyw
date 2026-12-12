@@ -36,6 +36,11 @@ class SettingsWindow:
         self.s = store.load()
         self.root = tk.Tk()
         self.root.title(TITLE)
+        try:
+            import icons
+            self.root.iconbitmap(default=icons.ensure_ico())
+        except Exception:
+            pass  # cosmetic only
         self.root.resizable(False, False)
         self.root.attributes("-topmost", True)
         self.root.after(300, lambda: self.root.attributes("-topmost", False))

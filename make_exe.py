@@ -1,6 +1,6 @@
 """
-make_exe.py - create .venv\\Scripts\\GazeSwitch.exe so Windows shows "Gaze Switch" instead of "Python"
-(tray icon settings, Task Manager, startup apps).
+make_exe.py - create .venv\\Scripts\\GazeSwitch.exe so Windows shows "Gaze Switch" and the eye icon
+instead of "Python" and its logo (tray icon settings, taskbar, Task Manager, startup apps).
 
 It is a copy of the windowed Python interpreter (pythonw.exe) from the base install, put inside the
 venv together with the Python DLLs, with its version info renamed. Because .venv\\pyvenv.cfg sits next
@@ -73,6 +73,58 @@ def set_version(path):
         raise OSError("EndUpdateResource failed")
 
 
+RT_ICON, RT_GROUP_ICON = 3, 14
+
+
+def _resources(path, rtype):
+    """[(name, lang)] of all resources of one type in a file."""
+    k32 = ctypes.windll.kernel32
+    k32.LoadLibraryExW.restype = ctypes.c_void_p
+    h = k32.LoadLibraryExW(path, None, 0x2)  # LOAD_LIBRARY_AS_DATAFILE
+    names, found = [], []
+    name_proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    lang_proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_ushort, ctypes.c_void_p)
+    name_cb = name_proto(lambda hm, t, n, p: names.append(ctypes.wstring_at(n) if n > 0xFFFF else n) or True)
+    k32.EnumResourceNamesW(ctypes.c_void_p(h), ctypes.c_void_p(rtype), name_cb, None)
+    for n in names:
+        lang_cb = lang_proto(lambda hm, t, nm, lang, p, n=n: found.append((n, lang)) or True)
+        key = ctypes.c_wchar_p(n) if isinstance(n, str) else ctypes.c_void_p(n)
+        k32.EnumResourceLanguagesW(ctypes.c_void_p(h), ctypes.c_void_p(rtype), key, lang_cb, None)
+    k32.FreeLibrary(ctypes.c_void_p(h))
+    return found
+
+
+def set_icon(path, ico_path):
+    """Replace the exe's icon (Python's) with the images in an .ico file."""
+    k32 = ctypes.windll.kernel32
+    k32.BeginUpdateResourceW.restype = ctypes.c_void_p
+    with open(ico_path, "rb") as fh:
+        ico = fh.read()
+    _, _, count = struct.unpack_from("<HHH", ico, 0)
+    entries = [struct.unpack_from("<BBBBHHII", ico, 6 + 16 * i) for i in range(count)]
+    old = [(RT_ICON, n, lang) for n, lang in _resources(path, RT_ICON)] + \
+          [(RT_GROUP_ICON, n, lang) for n, lang in _resources(path, RT_GROUP_ICON)]
+    h = k32.BeginUpdateResourceW(path, False)
+    if not h:
+        raise OSError("BeginUpdateResource failed")
+    for rtype, name, lang in old:  # drop Python's icons
+        key = ctypes.c_wchar_p(name) if isinstance(name, str) else ctypes.c_void_p(name)
+        k32.UpdateResourceW(ctypes.c_void_p(h), ctypes.c_void_p(rtype), key, lang, None, 0)
+    group = struct.pack("<HHH", 0, 1, count)
+    keep = []
+    for i, (w, hgt, colors, res, planes, bits, size, offset) in enumerate(entries, start=1):
+        data = ctypes.create_string_buffer(ico[offset:offset + size], size)
+        keep.append(data)
+        k32.UpdateResourceW(ctypes.c_void_p(h), ctypes.c_void_p(RT_ICON), ctypes.c_void_p(i), 0x0409, data, size)
+        group += struct.pack("<BBBBHHIH", w, hgt, colors, res, planes, bits, size, i)
+    gbuf = ctypes.create_string_buffer(group, len(group))
+    k32.UpdateResourceW(ctypes.c_void_p(h), ctypes.c_void_p(RT_GROUP_ICON), ctypes.c_void_p(1), 0x0409,
+                        gbuf, len(group))
+    if not k32.EndUpdateResourceW(ctypes.c_void_p(h), False):
+        raise OSError("EndUpdateResource failed")
+
+
 def main():
     base = sys.base_prefix
     shutil.copy2(os.path.join(base, "pythonw.exe"), EXE)
@@ -80,6 +132,9 @@ def main():
         if f.lower().endswith(".dll"):
             shutil.copy2(os.path.join(base, f), os.path.join(SCRIPTS, f))
     set_version(EXE)
+    sys.path.insert(0, HERE)
+    import icons
+    set_icon(EXE, icons.ensure_ico())
     print("created", EXE)
 
 
