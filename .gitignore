@@ -1,0 +1,17 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Personal, machine-specific files (created when you run it)
+settings.json
+settings.json.tmp
+calibration.json
+gaze_switch.log
+gaze_switch.log.*
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
