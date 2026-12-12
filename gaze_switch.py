@@ -452,23 +452,27 @@ class Engine:
         events.start()
         self._tracker, self._tracker_cam, self._cal, self._gaze = None, None, load_calibration(), None
         self._side, self._candidate, self._since = None, None, 0.0
-        self._split, self._split_checked = True, 0.0
+        self._split, self._split_checked, self._no_split_since = True, 0.0, None
         try:
             while not self._stopped:
                 tick = time.monotonic()
+                needs_camera = self._cal is None or self._recalibrate or self._layout_worth_tracking(tick)
                 if self.paused and not self._recalibrate:
                     self._idle("paused", release_camera=True, wait=0.1)
+                elif not needs_camera:
+                    # Nothing side by side: no tracking, and after a grace period no camera either.
+                    grace_over = tick - self._no_split_since >= self.CAMERA_GRACE
+                    self._idle("idle (no split)", release_camera=grace_over, wait=0.3)
                 elif self._ensure_tracker() and self._ensure_calibration():
-                    if not self._layout_worth_tracking(tick):
-                        self._idle("idle (no split)", wait=0.3)
-                    elif not self._step():
+                    if not self._step():
                         break
-                    else:
-                        time.sleep(max(0.0, 1.0 / self.fps - (time.monotonic() - tick)))  # frame-rate cap
+                    time.sleep(max(0.0, 1.0 / self.fps - (time.monotonic() - tick)))  # frame-rate cap
         finally:
             events.stop()
             self._release_camera()
             cv2.destroyAllWindows()
+
+    CAMERA_GRACE = 5.0  # seconds without side-by-side windows before the camera is turned off
 
     def _idle(self, status, wait, release_camera=False):
         if release_camera:
@@ -481,6 +485,8 @@ class Engine:
         if self._tracker:
             self._tracker.close()
             self._tracker = None
+            self._gaze = None  # start the smoothing fresh when the camera comes back
+            self._seen.clear()
 
     def _ensure_tracker(self):
         """Open the camera (again, if it changed in settings). False if it isn't available."""
@@ -522,9 +528,14 @@ class Engine:
         return True
 
     def _layout_worth_tracking(self, now):
-        """No two windows to switch between -> skip the tracking (saves CPU), unless the preview is on."""
-        if now - self._split_checked > 1.0:
+        """True if there are two windows to switch between (or the preview is on). Checks the window layout
+        a few times a second; that needs no camera."""
+        if now - self._split_checked > 0.3:
             self._split, self._split_checked = self.switcher.pair() != (None, None), now
+            if self._split:
+                self._no_split_since = None
+            elif self._no_split_since is None:
+                self._no_split_since = now
         return self._split or self.preview
 
     def _step(self):

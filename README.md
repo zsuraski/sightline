@@ -19,6 +19,13 @@ Windows 10/11 only. Everything runs locally: no camera image is stored or sent a
   - A neutral zone in the middle stops it flickering between sides.
   - It does nothing unless two different windows really are side by side.
 
+### The camera is only on when needed
+
+The camera is used only while two windows are side by side. About 5 seconds after that stops being
+the case (for example, you maximise a window), the camera is turned off and its light goes out. When
+a split appears again, it comes back on; the first switch then takes about a second longer while the
+camera starts. It is also off while paused.
+
 ### It doesn't fight you
 
 If you switch windows yourself (mouse, keyboard, Alt+Tab), Gaze Switch keeps out of it. It switches
@@ -54,7 +61,7 @@ After that an eye icon appears in the system tray (it may be under the **^** arr
 | Icon | Meaning |
 |---|---|
 | Green iris | Active |
-| Grey iris | Paused, or no side-by-side windows (nothing to do) |
+| Grey iris | Paused, or no side-by-side windows (nothing to do; the camera turns off after 5 s) |
 | Orange iris | No face found, or the camera is in use by another app |
 | Blue iris | Calibrating |
 | Thin arrow above the eye | It just switched left / right |

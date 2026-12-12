@@ -182,10 +182,52 @@ class EngineLoopTest(unittest.TestCase):
             t = threading.Thread(target=engine.run)
             t.start()
             time.sleep(2.5)
+            rate = engine.face_rate()
             engine.stop()
             t.join(5)
         self.assertEqual([m for m in logs if m.startswith("would")], ["would focus LEFT: w1", "would focus RIGHT: w2"])
-        self.assertGreater(engine.face_rate(), 0.99)
+        self.assertGreater(rate, 0.99)
+
+
+class CameraReleaseTest(unittest.TestCase):
+    """The camera is only on while there are windows side by side (plus a short grace period)."""
+
+    def test_camera_follows_the_layout(self):
+        events, split = [], {"on": True}
+
+        class CountingTracker(FakeTracker):
+            def __init__(self, cam, face_conf=0.5):
+                super().__init__(cam, face_conf)
+                events.append("open")
+
+            def close(self):
+                events.append("close")
+
+        def pair(_self):
+            return (1, 2) if split["on"] else (None, None)
+
+        with mock.patch.object(gs, "Tracker", CountingTracker), \
+                mock.patch.object(gs, "load_calibration", return_value=CAL), \
+                mock.patch.object(gs, "seconds_since_input", return_value=99), \
+                mock.patch.object(gs, "win_text", return_value="w"), \
+                mock.patch.object(gs.WindowSwitcher, "pair", pair), \
+                mock.patch.object(gs.Engine, "CAMERA_GRACE", 0.6):
+            engine = gs.Engine(log=lambda *_: None, dry_run=True, preview=False, fps=20)
+            t = threading.Thread(target=engine.run)
+            t.start()
+            time.sleep(0.5)
+            self.assertEqual(events, ["open"])               # split: camera on
+            split["on"] = False
+            time.sleep(0.4)
+            self.assertEqual(events, ["open"])               # within the grace period: still on
+            time.sleep(1.0)
+            self.assertEqual(events, ["open", "close"])      # grace over: camera off
+            self.assertEqual(engine.status, "idle (no split)")
+            split["on"] = True
+            time.sleep(0.8)
+            self.assertEqual(events, ["open", "close", "open"])  # split again: camera back on
+            engine.stop()
+            t.join(5)
 
 
 class SettingsStoreTest(unittest.TestCase):
