@@ -4,23 +4,11 @@ gaze_settings.pyw - settings window for Gaze Switch.
 Every change is written to settings.json straight away; the running tray app picks it up within a second.
 Opened from the tray icon (Settings...), or on its own with .venv\\Scripts\\pythonw.exe gaze_settings.pyw
 """
-import ctypes, sys, tkinter as tk
+import ctypes, tkinter as tk
 from tkinter import ttk
 import settings_store as store
 
 TITLE = "Gaze Switch - Settings"
-k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
-_mutex = k32.CreateMutexW(None, False, "Local\\GazeSwitchSettings")
-if k32.GetLastError() == 183:  # already open: bring it forward instead
-    h = u32.FindWindowW(None, TITLE)
-    if h:
-        u32.ShowWindow(h, 9)
-        u32.SetForegroundWindow(h)
-    sys.exit(0)
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on scaled displays
-except Exception:
-    pass
 
 # key, label, min, max, step, format, help text
 SLIDERS = [
@@ -152,5 +140,25 @@ class SettingsWindow:
         self.root.mainloop()
 
 
-if __name__ == "__main__":
+_mutex = None
+
+
+def main():
+    global _mutex
+    k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+    _mutex = k32.CreateMutexW(None, False, "Local\\GazeSwitchSettings")  # held until exit
+    if k32.GetLastError() == 183:  # already open: bring it forward instead
+        h = u32.FindWindowW(None, TITLE)
+        if h:
+            u32.ShowWindow(h, 9)  # SW_RESTORE
+            u32.SetForegroundWindow(h)
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on scaled displays
+    except Exception:
+        pass
     SettingsWindow().run()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,7 @@
 """
 gaze_tray.pyw - Gaze Switch as a tray app (no console window).
 
-Start:  double-click start_tray.bat (or run .venv\\Scripts\\pythonw.exe gaze_tray.pyw)
+Start:  double-click start_tray.bat (or run .venv\\Scripts\\GazeSwitch.exe gaze_tray.pyw)
 Tray icon colour: green = active, grey = paused / idle, orange = no face / camera busy, blue = calibrating.
 Left-click the icon = pause/resume (Ctrl+Alt+G does the same from anywhere).
 Settings... opens gaze_settings.pyw; changes there apply live. The log is gaze_switch.log.
@@ -13,25 +13,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 sys.path.insert(0, HERE)
 
-log = logging.getLogger("gaze")
-log.setLevel(logging.INFO)
-_h = RotatingFileHandler(os.path.join(HERE, "gaze_switch.log"), maxBytes=1_000_000, backupCount=1, encoding="utf-8")
-_h.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
-log.addHandler(_h)
-
-# One copy only: a second one couldn't open the camera anyway.
-_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\GazeSwitchTray")
-if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-    ctypes.windll.user32.MessageBoxW(None, "Gaze Switch is already running - look for the eye icon in the tray.",
-                                     "Gaze Switch", 0x40)
-    sys.exit(0)
-
 import pystray
 from PIL import Image, ImageDraw
 import gaze_switch as gs
 import settings_store as store
 
-ENGINE_KEYS = ("camera", "fps", "dwell", "idle_lock", "dead_zone", "face_conf", "preview", "dry_run")
+log = logging.getLogger("gaze")
 
 # ---------------------------------------------------------------- icon
 COLOURS = {"active": (46, 204, 113), "dry run": (46, 204, 113), "paused": (140, 140, 140),
@@ -79,16 +66,15 @@ def make_arrow(side, status, dry=False):
 class App:
     def __init__(self):
         self.s = store.load()
-        self.engine = gs.Engine(on_change=self.refresh, log=log.info, notify=self.notify)
-        self.apply(self.s)
+        self.engine = gs.Engine(on_change=self.refresh, log=log.info, notify=self.notify, **self.s)
         self.engine.on_switch = self.flash_arrow
         self._flash_until = 0.0
         self.mtime = store.mtime()
         self.icon = pystray.Icon("GazeSwitch", make_icon("starting"), "Gaze Switch - starting", menu=self.menu())
 
     def apply(self, s):
-        for k in ENGINE_KEYS:
-            setattr(self.engine, k, s[k])
+        for key in store.DEFAULTS:
+            setattr(self.engine, key, s[key])
 
     def menu(self):
         M = pystray.MenuItem
@@ -114,7 +100,7 @@ class App:
 
     def watch_settings(self):
         """Pick up changes the settings window writes to settings.json."""
-        while not self.engine._stop:
+        while not self.engine.stopped:
             m = store.mtime()
             if m != self.mtime:
                 self.mtime = m
@@ -176,7 +162,34 @@ class App:
         log.info("tray stopped")
 
 
-if __name__ == "__main__":
+def setup_logging():
+    handler = RotatingFileHandler(os.path.join(HERE, "gaze_switch.log"), maxBytes=1_000_000, backupCount=1,
+                                  encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+
+_mutex = None
+
+
+def already_running():
+    """One copy only: a second one couldn't open the camera anyway."""
+    global _mutex
+    _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\GazeSwitchTray")  # held until exit
+    return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+
+
+def main():
+    if already_running():
+        ctypes.windll.user32.MessageBoxW(None, "Gaze Switch is already running - look for the eye icon in the tray.",
+                                         "Gaze Switch", 0x40)
+        return
+    setup_logging()
     if store.startup_enabled():  # keep the Windows startup entry pointing at the current launcher
         store.set_startup(True)
     App().run()
+
+
+if __name__ == "__main__":
+    main()

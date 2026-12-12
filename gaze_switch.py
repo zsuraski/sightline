@@ -1,35 +1,41 @@
 """
 gaze_switch.py - focus the side-by-side window you are looking at, using the webcam.
 
-Console version (the tray app gaze_tray.pyw uses the same Engine).
+This module holds the whole engine; gaze_tray.pyw (the tray app) and the console version below use it.
 
-Keys in the preview window:   C = recalibrate   SPACE = pause/resume   Q / Esc / X = quit
-Global hotkey (any app):      Ctrl+Alt+G = pause/resume
+Console version:
+  Keys in the preview window:   C = recalibrate   SPACE = pause/resume   Q / Esc / X = quit
+  Global hotkey (any app):      Ctrl+Alt+G = pause/resume
 
-Options:
-  --camera N        webcam index (default 0)
-  --recalibrate     ignore saved calibration
-  --dwell SEC       how long you must look at the other side before it switches (default 0.6)
-  --idle-lock SEC   no switching for this long after any keyboard/mouse input (default 1.2)
-  --no-preview      run without the small preview window
-  --dry-run         show what it would switch to, but never change focus
-  --fps N           tracking rate (default 10; higher = snappier but more CPU)
+  Options:
+    --camera N        webcam index (default 0)
+    --recalibrate     ignore saved calibration
+    --dwell SEC       how long you must look at the other side before it switches (default 0.6)
+    --idle-lock SEC   no switching for this long after any keyboard/mouse input (default 1.2)
+    --fps N           tracking rate (default 10; higher = snappier but more CPU)
+    --no-preview      run without the small preview window
+    --dry-run         show what it would switch to, but never change focus
 """
-import argparse, ctypes, ctypes.wintypes as wt, json, os, threading, time, winsound
+import sys
+
+if sys.platform != "win32":
+    sys.exit("Gaze Switch only runs on Windows.")
+
+import argparse, collections, ctypes, ctypes.wintypes as wt, json, os, threading, time, winsound
 import cv2
 import numpy as np
 import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python import vision
+import settings_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.path.join(HERE, "face_landmarker.task")
 CALIB = os.path.join(HERE, "calibration.json")
 PREVIEW = "Gaze Switch"
 CALWIN = "Gaze Switch - calibration"
-LO, HI = 0.38, 0.62  # dead zone in the middle of the left(0)..right(1) scale
 
-# ---------------------------------------------------------------- Win32 bits
+# ================================================================ Win32 helpers
 user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixel coordinates
@@ -42,7 +48,11 @@ user32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
 user32.GetAncestor.restype = wt.HWND
 user32.GetForegroundWindow.restype = wt.HWND
 user32.FindWindowW.restype = wt.HWND
-GA_ROOT, SW_RESTORE, SPI_GETWORKAREA = 2, 9, 0x30
+user32.SetWinEventHook.restype = wt.HANDLE
+
+GA_ROOT, SW_RESTORE, SPI_GETWORKAREA, DWMWA_CLOAKED = 2, 9, 0x30, 14
+WM_HOTKEY, WM_QUIT, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0312, 0x0012, 0x1, 0x2, 0x4000
+EVENT_SYSTEM_FOREGROUND = 0x0003
 SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
 
@@ -68,117 +78,40 @@ def win_text(h, cls=False):
     return buf.value
 
 
+def root_window(h):
+    return user32.GetAncestor(h, GA_ROOT) if h else None
+
+
 def window_at(x, y):
-    h = user32.WindowFromPoint(wt.POINT(int(x), int(y)))
-    h = user32.GetAncestor(h, GA_ROOT) if h else None
+    """Top-level window at a screen point, ignoring the desktop, taskbar and our own windows."""
+    h = root_window(user32.WindowFromPoint(wt.POINT(int(x), int(y))))
     if not h or win_text(h, cls=True) in SHELL_CLASSES or win_text(h) in (PREVIEW, CALWIN):
         return None
     return h
 
 
-DWMWA_CLOAKED = 14
-
-
-def _cloaked(h):  # hidden by Windows: other virtual desktop, suspended store app, ...
+def is_cloaked(h):
+    """Hidden by Windows: on another virtual desktop, a suspended store app, ..."""
     v = ctypes.c_int(0)
     ctypes.windll.dwmapi.DwmGetWindowAttribute(h, DWMWA_CLOAKED, ctypes.byref(v), ctypes.sizeof(v))
     return v.value != 0
 
 
-def _rect(h):
+def window_rect(h):
     r = wt.RECT()
     user32.GetWindowRect(h, ctypes.byref(r))
     return r.left, r.top, r.right, r.bottom
 
 
-def _still_there(h, side, cover):
-    """Window still usable: exists, shown, on this desktop, still on that side of the screen."""
+def usable_on_side(h, side, cover):
+    """Window still usable: exists, shown, on this desktop, and still on that side of the screen."""
     if not h or h == cover or not user32.IsWindow(h) or not user32.IsWindowVisible(h):
         return False
-    if user32.IsIconic(h) or _cloaked(h):
+    if user32.IsIconic(h) or is_cloaked(h):
         return False
-    l, t, r, b = work_area()
-    x0, _, x1, _ = _rect(h)
-    cx, mid = (x0 + x1) / 2, (l + r) / 2
-    return cx < mid if side == "L" else cx > mid
-
-
-# Half + full screen pairing. Only valid while the last focus change was made by Gaze Switch:
-#   _handoff = (half window we switched away from, its side, window we switched to)
-#   _last_set = window Gaze Switch last brought to the front
-# If the foreground window changes any other way (mouse, keyboard, Alt+Tab), both are cleared.
-_handoff = None
-_last_set = None
-_expected = None  # window Gaze Switch is about to bring forward (its own focus event is not "manual")
-
-
-def expect_switch(target):
-    global _expected
-    _expected = target
-
-
-def note_switch(prev, side_of_prev, target):
-    """Record a switch made by Gaze Switch (prev -> target)."""
-    global _handoff, _last_set, _expected
-    _handoff = (prev, side_of_prev, target) if prev and prev != target else None
-    _last_set = _expected = target
-
-
-_WINEVENTPROC = ctypes.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
-_watch_started = False
-
-
-def _on_foreground(hook, event, hwnd, id_obj, id_child, thread, ms):
-    global _handoff, _last_set
-    root = user32.GetAncestor(hwnd, GA_ROOT) if hwnd else None
-    if _last_set and root not in (_last_set, _expected):
-        _handoff, _last_set = None, None
-
-
-_on_foreground_cb = _WINEVENTPROC(_on_foreground)
-
-
-def start_focus_watch():
-    """Windows tells us about every foreground change (even while paused), so no manual switch is missed."""
-    global _watch_started
-    if _watch_started:
-        return
-    _watch_started = True
-
-    def pump():
-        user32.SetWinEventHook.restype = wt.HANDLE
-        user32.SetWinEventHook(3, 3, None, _on_foreground_cb, 0, 0, 0)  # EVENT_SYSTEM_FOREGROUND, out of context
-        msg = wt.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
-
-    threading.Thread(target=pump, daemon=True, name="focus-watch").start()
-
-
-def check_manual_focus():
-    """Call every frame: forget the handoff once the user changes focus themselves."""
-    global _handoff, _last_set
-    if _last_set and user32.GetForegroundWindow() not in (_last_set, _expected):
-        _handoff, _last_set = None, None
-
-
-def side_windows():
-    """(left window, right window) to switch between, or (None, None) if this isn't a split layout.
-
-    Classic split: two different windows visible under the centres of the two halves.
-    Half + full screen: one window covers both points. Only if Gaze Switch itself just switched from a
-    half-screen window to this one, looking back to that half's side brings the half window back."""
-    l, t, r, b = work_area()
-    y = (t + b) // 2
-    wl, wr = window_at(l + (r - l) * 0.25, y), window_at(l + (r - l) * 0.75, y)
-    if wl and wr and wl != wr:
-        return wl, wr
-    if wl and wl == wr and _handoff:
-        half, side, full = _handoff
-        if full == wl and _still_there(half, side, wl):
-            return (half, wl) if side == "L" else (wl, half)
-    return None, None
+    l, _, r, _ = work_area()
+    x0, _, x1, _ = window_rect(h)
+    return ((x0 + x1) / 2 < (l + r) / 2) == (side == "L")
 
 
 def focus(hwnd):
@@ -193,18 +126,102 @@ def focus(hwnd):
     attached = bool(other and other != me and user32.AttachThreadInput(me, other, True))
     try:
         user32.BringWindowToTop(hwnd)
-        ok = user32.SetForegroundWindow(hwnd)
+        return bool(user32.SetForegroundWindow(hwnd))
     finally:
         if attached:
             user32.AttachThreadInput(me, other, False)
-    return bool(ok)
 
 
-def hotkey_down():  # Ctrl+Alt+G (callers detect the press edge)
-    down = lambda vk: user32.GetAsyncKeyState(vk) & 0x8000
-    return bool(down(0x11) and down(0x12) and down(ord("G")))
+_WINEVENTPROC = ctypes.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
 
 
+class WinEvents:
+    """A background thread with a Windows message loop that delivers
+    - the global hotkey Ctrl+Alt+G (RegisterHotKey: never misses a press), and
+    - every change of the foreground window (SetWinEventHook), including ones made while paused."""
+
+    def __init__(self, on_hotkey=None, on_foreground=None, log=print):
+        self.on_hotkey, self.on_foreground, self.log = on_hotkey, on_foreground, log
+        self._cb = _WINEVENTPROC(self._foreground)  # keep a reference: Windows calls it later
+        self._thread_id = None
+
+    def start(self):
+        ready = threading.Event()
+        threading.Thread(target=self._loop, args=(ready,), daemon=True, name="win-events").start()
+        ready.wait(2)
+
+    def stop(self):
+        if self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+
+    def _foreground(self, hook, event, hwnd, id_obj, id_child, thread, ms):
+        if self.on_foreground:
+            self.on_foreground(root_window(hwnd))
+
+    def _loop(self, ready):
+        self._thread_id = kernel32.GetCurrentThreadId()
+        hotkey = bool(self.on_hotkey) and user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                                                                 ord("G"))
+        if self.on_hotkey and not hotkey:
+            self.log("Ctrl+Alt+G is already used by another app; pause from the tray icon instead.")
+        hook = user32.SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, self._cb, 0, 0, 0)
+        ready.set()
+        msg = wt.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY and self.on_hotkey:
+                self.on_hotkey()
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        if hook:
+            user32.UnhookWinEvent(hook)
+        if hotkey:
+            user32.UnregisterHotKey(None, 1)
+
+
+# ================================================================ which windows to switch between
+class WindowSwitcher:
+    """Finds the two windows to switch between and remembers the half + full screen handoff.
+
+    Classic split: two different windows visible under the centres of the two halves.
+    Half + full screen: one window covers both points. Only if Gaze Switch itself just switched from a
+    half-screen window to it, looking back to that half's side brings the half window back. Any focus
+    change made another way (mouse, keyboard, Alt+Tab) cancels that."""
+
+    def __init__(self):
+        self.handoff = None   # (half window we switched away from, its side, window we switched to)
+        self.last_set = None  # window Gaze Switch last brought to the front
+        self.expected = None  # window being brought forward right now (its focus event isn't "manual")
+
+    def foreground_changed(self, hwnd):
+        """Called for every foreground change; forgets the handoff if it wasn't us."""
+        if self.last_set and hwnd not in (self.last_set, self.expected):
+            self.handoff = self.last_set = None
+
+    def pair(self):
+        """(left window, right window), or (None, None) if this isn't a layout to switch in."""
+        l, t, r, b = work_area()
+        y = (t + b) // 2
+        wl, wr = window_at(l + (r - l) * 0.25, y), window_at(l + (r - l) * 0.75, y)
+        if wl and wr and wl != wr:
+            return wl, wr
+        if wl and wl == wr and self.handoff:
+            half, side, full = self.handoff
+            if full == wl and usable_on_side(half, side, wl):
+                return (half, wl) if side == "L" else (wl, half)
+        return None, None
+
+    def switch(self, look, pair):
+        """Bring the window on side `look` ('L'/'R') of `pair` to the front. Returns True on success."""
+        target, other = (pair[0], pair[1]) if look == "L" else (pair[1], pair[0])
+        self.expected = target
+        if not focus(target):
+            return False
+        self.handoff = (other, "R" if look == "L" else "L", target) if other != target else None
+        self.last_set = target
+        return True
+
+
+# ================================================================ OpenCV window helpers
 def window_open(name):
     """False once the user closed the window with X (OpenCV would otherwise silently re-create it)."""
     try:
@@ -221,12 +238,12 @@ def close_window(name):
         pass
 
 
-# ---------------------------------------------------------------- tracking
+# ================================================================ tracking
 def features(lm):
     """[head turn, eye turn] - both grow in the same image direction; calibration learns the sign."""
     x = lambda i: lm[i].x
-    head = (x(1) - x(234)) / max(x(454) - x(234), 1e-6)                # nose between cheek edges
-    eye_r = (x(468) - x(33)) / max(x(133) - x(33), 1e-6)               # iris between eye corners
+    head = (x(1) - x(234)) / max(x(454) - x(234), 1e-6)     # nose tip between the cheek edges
+    eye_r = (x(468) - x(33)) / max(x(133) - x(33), 1e-6)    # iris between the eye corners
     eye_l = (x(473) - x(362)) / max(x(263) - x(362), 1e-6)
     return np.array([head, (eye_r + eye_l) / 2])
 
@@ -236,6 +253,8 @@ class CameraError(Exception):
 
 
 class Tracker:
+    """Webcam + MediaPipe Face Landmarker. read() returns (frame, features or None)."""
+
     def __init__(self, cam, face_conf=0.5):
         self.cap = cv2.VideoCapture(cam, cv2.CAP_DSHOW)
         if not self.cap.isOpened():
@@ -268,7 +287,7 @@ class Tracker:
         if not ok:
             return None, None
         frame = cv2.flip(frame, 1)
-        ts = max(int((time.monotonic() - self.t0) * 1000), self.last_ts + 1)
+        ts = max(int((time.monotonic() - self.t0) * 1000), self.last_ts + 1)  # must keep increasing
         self.last_ts = ts
         img = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         res = self.lmk.detect_for_video(img, ts)
@@ -279,6 +298,7 @@ class Tracker:
         self.lmk.close()
 
 
+# ================================================================ calibration
 def load_calibration():
     try:
         with open(CALIB) as fh:
@@ -287,8 +307,17 @@ def load_calibration():
         return None
 
 
+def fit_calibration(left_samples, right_samples):
+    """Calibration from feature samples taken while looking left / right. Returns (calibration, separation);
+    separation is the left-right distance in units of noise (above ~4 is good)."""
+    L, R = np.array(left_samples), np.array(right_samples)
+    scale = np.concatenate([L - L.mean(0), R - R.mean(0)]).std(0) + 1e-6  # per-feature noise
+    cal = {"left": L.mean(0).tolist(), "right": R.mean(0).tolist(), "scale": scale.tolist()}
+    return cal, float(np.linalg.norm((R.mean(0) - L.mean(0)) / scale))
+
+
 def calibrate(tr):
-    """Dot on the left, then the right (twice). Returns (calibration, separation) or None if cancelled."""
+    """Dot on the left, then the right (twice). Saves and returns (calibration, separation), or None."""
     l, t, r, b = work_area()
     w, h = r - l, b - t
     cv2.namedWindow(CALWIN, cv2.WINDOW_NORMAL)
@@ -299,7 +328,7 @@ def calibrate(tr):
         for i, (side, fx) in enumerate([("L", 0.25), ("R", 0.75), ("L", 0.25), ("R", 0.75)]):
             winsound.Beep(880 if side == "R" else 660, 120)
             start = time.monotonic()
-            while (el := time.monotonic() - start) < 3.0:
+            while (elapsed := time.monotonic() - start) < 3.0:
                 canvas = np.zeros((h, w, 3), np.uint8)
                 cx, cy = int(w * fx), h // 2
                 cv2.circle(canvas, (cx, cy), 26, (0, 200, 255), -1)
@@ -308,83 +337,82 @@ def calibrate(tr):
                        f"as you would to switch windows.   Esc = cancel")
                 cv2.putText(canvas, msg, (40, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
                 cv2.imshow(CALWIN, canvas)
-                if i == 0 and el < 0.3:
+                if i == 0 and elapsed < 0.3:
                     focus(user32.FindWindowW(None, CALWIN))
                 if cv2.waitKey(1) & 0xFF in (27, ord("q")) or not window_open(CALWIN):
                     return None
                 _, f = tr.read()
-                if f is not None and el > 0.8:  # skip the moment your eyes are travelling
+                if f is not None and elapsed > 0.8:  # skip the moment your eyes are travelling
                     samples[side].append(f)
     finally:
         close_window(CALWIN)
-    L, R = np.array(samples["L"]), np.array(samples["R"])
-    if len(L) < 15 or len(R) < 15:
+    if len(samples["L"]) < 15 or len(samples["R"]) < 15:
         return None
-    scale = np.concatenate([L - L.mean(0), R - R.mean(0)]).std(0) + 1e-6  # per-feature noise
-    cal = {"left": L.mean(0).tolist(), "right": R.mean(0).tolist(), "scale": scale.tolist()}
+    cal, separation = fit_calibration(samples["L"], samples["R"])
     with open(CALIB, "w") as fh:
         json.dump(cal, fh, indent=2)
-    return cal, float(np.linalg.norm((R.mean(0) - L.mean(0)) / scale))
+    return cal, separation
 
 
 class Gaze:
-    """Projects features onto the left->right calibration line: 0 = left, 1 = right."""
+    """Projects features onto the left->right calibration line: 0 = left, 1 = right (smoothed)."""
+
     def __init__(self, cal):
         s = np.array(cal["scale"])
         self.L, self.R = np.array(cal["left"]) / s, np.array(cal["right"]) / s
         self.s, self.d = s, self.R - self.L
-        self.ema = 0.5
+        self.value = 0.5
 
     def update(self, f, fps=30):
         alpha = 1 - 0.7 ** (30 / max(fps, 1))  # same smoothing time whatever the frame rate
         p = float(np.dot(f / self.s - self.L, self.d) / np.dot(self.d, self.d))
-        self.ema += alpha * (float(np.clip(p, -0.5, 1.5)) - self.ema)
-        return self.ema
+        self.value += alpha * (float(np.clip(p, -0.5, 1.5)) - self.value)
+        return self.value
 
 
-# ---------------------------------------------------------------- engine
+# ================================================================ engine
 class Engine:
     """The whole loop. Runs in one thread (all OpenCV windows live in that thread).
-    Other threads only flip the flags: paused, preview, dry_run, request_recalibrate(), stop()."""
 
-    def __init__(self, camera=0, dwell=0.6, idle_lock=1.2, dry_run=False, preview=True,
-                 quit_on_close=False, on_change=None, log=print, notify=None, fps=10):
-        self.camera, self.dwell, self.idle_lock, self.fps = camera, dwell, idle_lock, fps
-        self.dry_run, self.preview, self.quit_on_close = dry_run, preview, quit_on_close
-        self.on_change, self.log, self.notify = on_change, log, notify or log
-        self.dead_zone = HI - LO  # width of the neutral band in the middle (0..1 scale)
-        self.face_conf = 0.5      # MediaPipe face detection threshold
-        self.on_switch = None     # callback(side 'L'/'R') after each switch, e.g. tray arrow
-        self._seen = []           # (time, face found?) over the last 10 s, for the face-found readout
-        self.paused = False
+    Other threads only change settings attributes (camera, fps, dwell, idle_lock, dead_zone, face_conf,
+    preview, dry_run) or call toggle_pause(), request_recalibrate() and stop(); the loop picks them up."""
+
+    def __init__(self, on_change=None, log=print, notify=None, quit_on_close=False, **settings):
+        for key, value in {**settings_store.DEFAULTS, **settings}.items():
+            setattr(self, key, value)
+        self.on_change = on_change        # callback(engine) when status / preview changes
+        self.on_switch = None             # callback('L'/'R') after each switch, e.g. the tray arrow
+        self.log, self.notify = log, notify or log
+        self.quit_on_close = quit_on_close
         self.status = "starting"
-        self._recal = False
-        self._stop = False
+        self.paused = False
+        self.switcher = WindowSwitcher()
+        self._seen = collections.deque()  # (time, face found?) over the last 10 s
+        self._recalibrate = False
+        self._stopped = False
 
-    # -- control (thread-safe enough: plain flag writes)
-    def request_recalibrate(self):
-        self._recal = True
+    # ------------------------------------------------ control (from any thread)
+    @property
+    def stopped(self):
+        return self._stopped
 
     def stop(self):
-        self._stop = True
+        self._stopped = True
+
+    def request_recalibrate(self):
+        self._recalibrate = True
 
     def toggle_pause(self):
         self.paused = not self.paused
         winsound.Beep(440 if self.paused else 990, 100)
         self._set_status("paused" if self.paused else "resuming")
 
-    def _switched(self, look):
-        if self.on_switch:
-            try:
-                self.on_switch(look)
-            except Exception:
-                pass
-
     def face_rate(self):
         """Share of frames in the last 10 s where a face was found (None if no data)."""
         return sum(ok for _, ok in self._seen) / len(self._seen) if self._seen else None
 
     def zone(self):
+        """(lo, hi): looking left below lo, right above hi, neutral in between."""
         half = min(max(self.dead_zone, 0.0), 0.9) / 2
         return 0.5 - half, 0.5 + half
 
@@ -394,178 +422,207 @@ class Engine:
             if self.on_change:
                 self.on_change(self)
 
-    # -- main loop
+    # ------------------------------------------------ main loop
     def run(self):
-        tr, gaze, cal = None, None, load_calibration()
-        side, candidate, since, hk_was = None, None, 0.0, False
-        split, split_checked, tr_cam = True, 0.0, None
-        start_focus_watch()
+        events = WinEvents(on_hotkey=self.toggle_pause, on_foreground=self.switcher.foreground_changed,
+                           log=self.log)
+        events.start()
+        self._tracker, self._tracker_cam, self._cal, self._gaze = None, None, load_calibration(), None
+        self._side, self._candidate, self._since = None, None, 0.0
+        self._split, self._split_checked = True, 0.0
         try:
-            while not self._stop:
+            while not self._stopped:
                 tick = time.monotonic()
-                hk = hotkey_down()
-                if hk and not hk_was:
-                    self.toggle_pause()
-                hk_was = hk
-
-                if self.paused and not self._recal:
-                    if tr:                                   # release the camera (light off)
-                        tr.close(); tr = None
-                    close_window(PREVIEW)
-                    self._set_status("paused")
-                    time.sleep(0.1)
-                    continue
-
-                if tr and tr_cam != self.camera:                 # camera changed in settings
-                    tr.close(); tr = None
-                if tr is None:
-                    try:
-                        tr, tr_cam = Tracker(self.camera, self.face_conf), self.camera
-                    except CameraError as e:
-                        self._set_status("camera busy")
-                        self.log(str(e))
-                        for _ in range(30):                  # retry in 3 s, still polling the hotkey
-                            if self._stop or self.paused or hotkey_down():
-                                break
-                            time.sleep(0.1)
-                        continue
-
-                if cal is None or self._recal:
-                    self._recal = False
-                    self._set_status("calibrating")
-                    close_window(PREVIEW)
-                    res = calibrate(tr)
-                    if res:
-                        cal, sep = res
-                        self.notify(f"Calibrated - separation {sep:.1f} "
-                                    f"({'good' if sep > 4 else 'weak: turn your head a little more'})")
-                    elif cal is None:
-                        self.notify("Calibration cancelled - paused. Use Recalibrate to try again.")
-                        self.paused = True
-                        continue
-                    gaze, side, candidate = None, None, None
-                if gaze is None:
-                    gaze = Gaze(cal)
-
-                # No two windows side by side -> nothing to decide; skip the tracking (saves CPU).
-                check_manual_focus()
-                if tick - split_checked > 1.0:
-                    wl, wr = side_windows()
-                    split, split_checked = bool(wl and wr and wl != wr), tick
-                if not split and not self.preview:
-                    self._set_status("idle (no split)")
-                    close_window(PREVIEW)
-                    time.sleep(0.3)
-                    continue
-
-                tr.set_face_conf(self.face_conf)                 # no-op unless changed in settings
-                frame, f = tr.read()
-                if frame is None:                            # camera unplugged / grabbed
-                    tr.close(); tr = None
-                    continue
-                now = time.monotonic()
-                self._seen.append((now, f is not None))
-                while self._seen and self._seen[0][0] < now - 10:
-                    self._seen.pop(0)
-
-                v, look = None, None
-                if f is None:
-                    self._set_status("no face")
-                else:
-                    v = gaze.update(f, self.fps)
-                    lo, hi = self.zone()
-                    look = "L" if v < lo else "R" if v > hi else None
-                    self._set_status("dry run" if self.dry_run else "active")
-                    if look != candidate:
-                        candidate, since = look, now
-                    if look and look != side and now - since >= self.dwell:
-                        wl, wr = side_windows()
-                        if not (wl and wr and wl != wr):
-                            side = look                      # not a side-by-side layout
-                        elif seconds_since_input() >= self.idle_lock:
-                            target = wl if look == "L" else wr
-                            name = win_text(target)[:60]
-                            if self.dry_run:
-                                self.log(f"would focus {'LEFT' if look == 'L' else 'RIGHT'}: {name}")
-                                self._switched(look)
-                            elif expect_switch(target) or focus(target):
-                                other = "R" if look == "L" else "L"
-                                note_switch(wr if look == "L" else wl, other, target)
-                                self.log(f"focused {'LEFT' if look == 'L' else 'RIGHT'}: {name}")
-                                self._switched(look)
-                            side = look
-
-                if self.preview:
-                    if not self._show_preview(frame, v, look):
-                        if self.quit_on_close:
-                            break
-                        self.preview = False
-                        if self.on_change:
-                            self.on_change(self)
-                else:
-                    close_window(PREVIEW)
-
-                rest = 1.0 / self.fps - (time.monotonic() - tick)  # frame-rate cap
-                if rest > 0:
-                    time.sleep(rest)
+                if self.paused and not self._recalibrate:
+                    self._idle("paused", release_camera=True, wait=0.1)
+                elif self._ensure_tracker() and self._ensure_calibration():
+                    if not self._layout_worth_tracking(tick):
+                        self._idle("idle (no split)", wait=0.3)
+                    elif not self._step():
+                        break
+                    else:
+                        time.sleep(max(0.0, 1.0 / self.fps - (time.monotonic() - tick)))  # frame-rate cap
         finally:
-            if tr:
-                tr.close()
+            events.stop()
+            self._release_camera()
             cv2.destroyAllWindows()
 
-    def _show_preview(self, frame, v, look):
+    def _idle(self, status, wait, release_camera=False):
+        if release_camera:
+            self._release_camera()  # camera light off
+        close_window(PREVIEW)
+        self._set_status(status)
+        time.sleep(wait)
+
+    def _release_camera(self):
+        if self._tracker:
+            self._tracker.close()
+            self._tracker = None
+
+    def _ensure_tracker(self):
+        """Open the camera (again, if it changed in settings). False if it isn't available."""
+        if self._tracker and self._tracker_cam != self.camera:
+            self._release_camera()
+        if self._tracker:
+            return True
+        try:
+            self._tracker, self._tracker_cam = Tracker(self.camera, self.face_conf), self.camera
+            return True
+        except CameraError as e:
+            self.log(str(e))
+            self._set_status("camera busy")
+            for _ in range(30):  # try again in 3 s
+                if self._stopped or self.paused:
+                    break
+                time.sleep(0.1)
+            return False
+
+    def _ensure_calibration(self):
+        """Calibrate if there is no calibration yet or one was requested. False if it was cancelled."""
+        if self._cal is not None and not self._recalibrate:
+            if self._gaze is None:
+                self._gaze = Gaze(self._cal)
+            return True
+        self._recalibrate = False
+        self._set_status("calibrating")
+        close_window(PREVIEW)
+        result = calibrate(self._tracker)
+        if result:
+            self._cal, separation = result
+            quality = "good" if separation > 4 else "weak: turn your head a little more"
+            self.notify(f"Calibrated - separation {separation:.1f} ({quality})")
+        elif self._cal is None:
+            self.notify("Calibration cancelled - paused. Use Recalibrate to try again.")
+            self.paused = True
+            return False
+        self._gaze, self._side, self._candidate = Gaze(self._cal), None, None
+        return True
+
+    def _layout_worth_tracking(self, now):
+        """No two windows to switch between -> skip the tracking (saves CPU), unless the preview is on."""
+        if now - self._split_checked > 1.0:
+            self._split, self._split_checked = self.switcher.pair() != (None, None), now
+        return self._split or self.preview
+
+    def _step(self):
+        """One frame: track, decide, draw the preview. Returns False to quit (preview closed, console)."""
+        self._tracker.set_face_conf(self.face_conf)  # no-op unless changed in settings
+        frame, f = self._tracker.read()
+        if frame is None:  # camera unplugged or taken by another app
+            self._release_camera()
+            return True
+        now = time.monotonic()
+        self._seen.append((now, f is not None))
+        while self._seen[0][0] < now - 10:
+            self._seen.popleft()
+
+        value, look = None, None
+        if f is None:
+            self._set_status("no face")
+        else:
+            value = self._gaze.update(f, self.fps)
+            lo, hi = self.zone()
+            look = "L" if value < lo else "R" if value > hi else None
+            self._set_status("dry run" if self.dry_run else "active")
+            self._decide(look, now)
+
+        if not self.preview:
+            close_window(PREVIEW)
+            return True
+        if self._show_preview(frame, value, look):
+            return True
+        if self.quit_on_close:
+            return False
+        self.preview = False  # closed with X: remember that
+        if self.on_change:
+            self.on_change(self)
+        return True
+
+    def _decide(self, look, now):
+        """Switch once you've looked at the other side for `dwell` seconds.
+
+        `_side` is the side last switched to. A manual focus change doesn't reset it, so Gaze Switch
+        doesn't fight you: it switches again only once your gaze moves to the other side."""
+        if look != self._candidate:
+            self._candidate, self._since = look, now
+        if not look or look == self._side or now - self._since < self.dwell:
+            return
+        pair = self.switcher.pair()
+        if pair == (None, None):
+            self._side = look  # not a layout to switch in
+            return
+        if seconds_since_input() < self.idle_lock:
+            return  # you're typing / using the mouse: wait
+        target = pair[0] if look == "L" else pair[1]
+        where = "LEFT" if look == "L" else "RIGHT"
+        if self.dry_run:
+            self.log(f"would focus {where}: {win_text(target)[:60]}")
+        elif self.switcher.switch(look, pair):
+            self.log(f"focused {where}: {win_text(target)[:60]}")
+        else:
+            self.log(f"Windows refused to focus {where}: {win_text(target)[:60]}")
+        self._side = look  # also after a refusal: don't retry on every frame
+        if self.on_switch:
+            try:
+                self.on_switch(look)
+            except Exception as e:  # a display problem must never stop the engine
+                self.log(f"on_switch failed: {e}")
+
+    def _show_preview(self, frame, value, look):
         """Draw the preview; returns False if the user closed it."""
         first = not window_open(PREVIEW)
         if first:
             cv2.namedWindow(PREVIEW, cv2.WINDOW_AUTOSIZE)
             cv2.setWindowProperty(PREVIEW, cv2.WND_PROP_TOPMOST, 1)
-            l, t, r, b = work_area()
+            l, _, r, b = work_area()
             cv2.moveWindow(PREVIEW, (l + r) // 2 - 160, b - 300)  # bottom middle, over the split
         small = cv2.resize(frame, (320, 240))
         y = 220
-        cv2.rectangle(small, (10, y), (310, y + 12), (60, 60, 60), -1)
         lo, hi = self.zone()
+        cv2.rectangle(small, (10, y), (310, y + 12), (60, 60, 60), -1)
         cv2.rectangle(small, (10 + int(300 * lo), y), (10 + int(300 * hi), y + 12), (90, 90, 90), -1)
-        if v is not None:
-            cv2.circle(small, (10 + int(300 * float(np.clip(v, 0, 1))), y + 6), 8, (0, 220, 255), -1)
-        label = {"L": "LEFT", "R": "RIGHT", None: "middle"}[look] if v is not None else "no face"
+        if value is not None:
+            cv2.circle(small, (10 + int(300 * float(np.clip(value, 0, 1))), y + 6), 8, (0, 220, 255), -1)
+        label = {"L": "LEFT", "R": "RIGHT", None: "middle"}[look] if value is not None else "no face"
         if self.dry_run:
             label += "  (dry run)"
         cv2.putText(small, label, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
         rate = self.face_rate()
         if rate is not None:
             colour = (0, 255, 0) if rate >= 0.95 else (0, 200, 255) if rate >= 0.8 else (0, 0, 255)
-            txt = f"face found {rate:.0%} of last 10 s"
-            cv2.putText(small, txt, (10, 206), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
-            cv2.putText(small, txt, (10, 206), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 1)
+            text = f"face found {rate:.0%} of last 10 s"
+            cv2.putText(small, text, (10, 206), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
+            cv2.putText(small, text, (10, 206), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 1)
         cv2.imshow(PREVIEW, small)
-        k = cv2.waitKey(1) & 0xFF
-        if k == ord(" "):
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord(" "):
             self.toggle_pause()
-        elif k == ord("c"):
+        elif key == ord("c"):
             self.request_recalibrate()
-        elif k in (ord("q"), 27):
+        elif key in (ord("q"), 27):
             return False
         return first or window_open(PREVIEW)
 
 
+# ================================================================ console version
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--camera", type=int, default=0)
+    d = settings_store.DEFAULTS
+    ap = argparse.ArgumentParser(description="Focus the side-by-side window you are looking at.")
+    ap.add_argument("--camera", type=int, default=d["camera"])
     ap.add_argument("--recalibrate", action="store_true")
-    ap.add_argument("--dwell", type=float, default=0.6)
-    ap.add_argument("--idle-lock", type=float, default=1.2)
+    ap.add_argument("--dwell", type=float, default=d["dwell"])
+    ap.add_argument("--idle-lock", type=float, default=d["idle_lock"])
+    ap.add_argument("--fps", type=float, default=d["fps"])
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--fps", type=float, default=10)
     a = ap.parse_args()
-    eng = Engine(a.camera, a.dwell, a.idle_lock, a.dry_run, preview=not a.no_preview,
-                 quit_on_close=True, fps=a.fps)
+    engine = Engine(quit_on_close=True, camera=a.camera, dwell=a.dwell, idle_lock=a.idle_lock, fps=a.fps,
+                    preview=not a.no_preview, dry_run=a.dry_run)
     if a.recalibrate:
-        eng.request_recalibrate()
+        engine.request_recalibrate()
     print("Running. Ctrl+Alt+G pauses; Q quits the preview." + (" [DRY RUN]" if a.dry_run else ""))
     try:
-        eng.run()
+        engine.run()
     except KeyboardInterrupt:
         pass
 

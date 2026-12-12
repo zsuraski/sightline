@@ -19,6 +19,11 @@ Windows 10/11 only. Everything runs locally: no camera image is stored or sent a
   - A neutral zone in the middle stops it flickering between sides.
   - It does nothing unless two different windows really are side by side.
 
+### It doesn't fight you
+
+If you switch windows yourself (mouse, keyboard, Alt+Tab), Gaze Switch keeps out of it. It switches
+again only when your gaze moves to the other side.
+
 ### Half screen + full screen
 
 If one app fills half the screen and the app you switch to fills the whole screen, looking back
@@ -57,7 +62,8 @@ After that an eye icon appears in the system tray (it may be under the **^** arr
 ## Controls
 
 - **Left-click the tray icon** or press **Ctrl+Alt+G** anywhere: pause / resume. While paused, the
-  camera is released and its light goes off.
+  camera is released and its light goes off. If another app already uses Ctrl+Alt+G, the log says
+  so; use the tray icon instead.
 - **Right-click the tray icon:**
   - **Recalibrate**
   - **Settings...**
@@ -111,9 +117,20 @@ upgrading Python.
 | `make_exe.py` | Creates `GazeSwitch.exe` (see above) |
 | `face_landmarker.task` | MediaPipe face model (Apache 2.0, see `THIRD_PARTY_NOTICES.md`) |
 | `start_tray.bat`, `run.bat` | Launchers that also set up the environment on first run |
+| `tests/` | Automated tests (no webcam needed) |
 
 Created when it runs, and kept out of git: `settings.json`, `calibration.json` and
 `gaze_switch.log`. The log records the titles of the windows it switched to.
+
+## Tests
+
+The decision logic is tested with a simulated camera and simulated windows:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+GitHub runs them on every push (`.github/workflows/tests.yml`).
 
 ## Known limitations
 
