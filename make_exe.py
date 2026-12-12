@@ -1,5 +1,5 @@
 """
-make_exe.py - create .venv\\Scripts\\GazeSwitch.exe so Windows shows "Gaze Switch" and the eye icon
+make_exe.py - create .venv\\Scripts\\Sightline.exe so Windows shows "Sightline" and the eye icon
 instead of "Python" and its logo (tray icon settings, taskbar, Task Manager, startup apps).
 
 It is a copy of the windowed Python interpreter (pythonw.exe) from the base install, put inside the
@@ -12,8 +12,8 @@ import ctypes, os, shutil, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, ".venv", "Scripts")
-EXE = os.path.join(SCRIPTS, "GazeSwitch.exe")
-NAME = "Gaze Switch"
+EXE = os.path.join(SCRIPTS, "Sightline.exe")
+NAME = "Sightline"
 VERSION = (1, 0, 0, 0)
 
 
@@ -34,8 +34,8 @@ def version_resource():
     ms, ls = (VERSION[0] << 16) | VERSION[1], (VERSION[2] << 16) | VERSION[3]
     fixed = struct.pack("<13I", 0xFEEF04BD, 0x00010000, ms, ls, ms, ls, 0x3F, 0, 0x40004, 1, 0, 0, 0)
     vtxt = ".".join(map(str, VERSION))
-    strings = {"CompanyName": "", "FileDescription": NAME, "FileVersion": vtxt, "InternalName": "GazeSwitch",
-               "OriginalFilename": "GazeSwitch.exe", "ProductName": NAME, "ProductVersion": vtxt}
+    strings = {"CompanyName": "", "FileDescription": NAME, "FileVersion": vtxt, "InternalName": "Sightline",
+               "OriginalFilename": "Sightline.exe", "ProductName": NAME, "ProductVersion": vtxt}
     table = b"".join(_pad4(_node(k, (v + "\0").encode("utf-16-le"), vlen=len(v) + 1)) for k, v in strings.items())
     sfi = _node("StringFileInfo", children=_node("040904B0", children=table))
     var = _node("Translation", struct.pack("<HH", 0x0409, 0x04B0), typ=0, vlen=4)

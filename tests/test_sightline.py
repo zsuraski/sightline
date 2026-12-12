@@ -9,7 +9,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
-import gaze_switch as gs  # noqa: E402
+import sightline as sl  # noqa: E402
 import settings_store  # noqa: E402
 
 LEFT, RIGHT = np.array([0.40, 0.50]), np.array([0.60, 0.52])
@@ -19,18 +19,18 @@ CAL = {"left": LEFT.tolist(), "right": RIGHT.tolist(), "scale": [0.02, 0.02]}
 class CalibrationTest(unittest.TestCase):
     def test_fit_and_project(self):
         rng = np.random.default_rng(0)
-        cal, separation = gs.fit_calibration(LEFT + rng.normal(0, 0.005, (40, 2)),
+        cal, separation = sl.fit_calibration(LEFT + rng.normal(0, 0.005, (40, 2)),
                                              RIGHT + rng.normal(0, 0.005, (40, 2)))
         self.assertGreater(separation, 4)
         for target, expected in ((LEFT, 0.0), (RIGHT, 1.0)):
-            gaze = gs.Gaze(cal)
+            gaze = sl.Gaze(cal)
             for _ in range(30):
                 value = gaze.update(target, fps=10)
             self.assertAlmostEqual(value, expected, delta=0.05)
 
     def test_smoothing_is_frame_rate_independent(self):
         def after_one_second(fps):
-            gaze = gs.Gaze(CAL)
+            gaze = sl.Gaze(CAL)
             for _ in range(int(fps)):
                 value = gaze.update(RIGHT, fps)
             return value
@@ -41,15 +41,15 @@ class DecideTest(unittest.TestCase):
     """Engine._decide: dwell, typing lock, dry run, layouts that aren't splits."""
 
     def setUp(self):
-        self.engine = gs.Engine(log=lambda *_: None, dwell=0.5, idle_lock=1.0)
+        self.engine = sl.Engine(log=lambda *_: None, dwell=0.5, idle_lock=1.0)
         self.engine._side, self.engine._candidate, self.engine._since = None, None, 0.0
         self.switched = []
         self.engine.on_switch = self.switched.append
         self.engine.switcher = mock.Mock()
         self.engine.switcher.pair.return_value = (101, 202)
         self.engine.switcher.switch.return_value = True
-        patches = [mock.patch.object(gs, "seconds_since_input", return_value=99),
-                   mock.patch.object(gs, "win_text", return_value="window")]
+        patches = [mock.patch.object(sl, "seconds_since_input", return_value=99),
+                   mock.patch.object(sl, "win_text", return_value="window")]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -69,7 +69,7 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(self.switched, [])
 
     def test_no_switch_while_typing(self):
-        with mock.patch.object(gs, "seconds_since_input", return_value=0.2):
+        with mock.patch.object(sl, "seconds_since_input", return_value=0.2):
             self.engine._decide("L", now=1.0)
             self.engine._decide("L", now=2.0)
         self.assertEqual(self.switched, [])
@@ -105,12 +105,12 @@ class WindowSwitcherTest(unittest.TestCase):
 
     def setUp(self):
         self.front = self.HALF  # window in front
-        self.sw = gs.WindowSwitcher()
+        self.sw = sl.WindowSwitcher()
         patches = [
-            mock.patch.object(gs, "work_area", return_value=(0, 0, 1000, 800)),
-            mock.patch.object(gs, "window_at", side_effect=self._window_at),
-            mock.patch.object(gs, "usable_on_side", return_value=True),
-            mock.patch.object(gs, "focus", side_effect=self._focus),
+            mock.patch.object(sl, "work_area", return_value=(0, 0, 1000, 800)),
+            mock.patch.object(sl, "window_at", side_effect=self._window_at),
+            mock.patch.object(sl, "usable_on_side", return_value=True),
+            mock.patch.object(sl, "focus", side_effect=self._focus),
         ]
         for p in patches:
             p.start()
@@ -150,7 +150,7 @@ class WindowSwitcherTest(unittest.TestCase):
 
     def test_closed_half_window_cancels_handoff(self):
         self.sw.switch("R", self.sw.pair())
-        with mock.patch.object(gs, "usable_on_side", return_value=False):
+        with mock.patch.object(sl, "usable_on_side", return_value=False):
             self.assertEqual(self.sw.pair(), (None, None))
 
 
@@ -173,12 +173,12 @@ class FakeTracker:
 class EngineLoopTest(unittest.TestCase):
     def test_run_loop_switches_both_ways(self):
         logs = []
-        with mock.patch.object(gs, "Tracker", FakeTracker), \
-                mock.patch.object(gs, "load_calibration", return_value=CAL), \
-                mock.patch.object(gs, "seconds_since_input", return_value=99), \
-                mock.patch.object(gs, "win_text", side_effect=lambda h, cls=False: f"w{h}"), \
-                mock.patch.object(gs.WindowSwitcher, "pair", return_value=(1, 2)):
-            engine = gs.Engine(log=logs.append, dry_run=True, preview=False, fps=20, dwell=0.3)
+        with mock.patch.object(sl, "Tracker", FakeTracker), \
+                mock.patch.object(sl, "load_calibration", return_value=CAL), \
+                mock.patch.object(sl, "seconds_since_input", return_value=99), \
+                mock.patch.object(sl, "win_text", side_effect=lambda h, cls=False: f"w{h}"), \
+                mock.patch.object(sl.WindowSwitcher, "pair", return_value=(1, 2)):
+            engine = sl.Engine(log=logs.append, dry_run=True, preview=False, fps=20, dwell=0.3)
             t = threading.Thread(target=engine.run)
             t.start()
             time.sleep(2.5)
@@ -206,13 +206,13 @@ class CameraReleaseTest(unittest.TestCase):
         def pair(_self):
             return (1, 2) if split["on"] else (None, None)
 
-        with mock.patch.object(gs, "Tracker", CountingTracker), \
-                mock.patch.object(gs, "load_calibration", return_value=CAL), \
-                mock.patch.object(gs, "seconds_since_input", return_value=99), \
-                mock.patch.object(gs, "win_text", return_value="w"), \
-                mock.patch.object(gs.WindowSwitcher, "pair", pair), \
-                mock.patch.object(gs.Engine, "CAMERA_GRACE", 0.6):
-            engine = gs.Engine(log=lambda *_: None, dry_run=True, preview=False, fps=20)
+        with mock.patch.object(sl, "Tracker", CountingTracker), \
+                mock.patch.object(sl, "load_calibration", return_value=CAL), \
+                mock.patch.object(sl, "seconds_since_input", return_value=99), \
+                mock.patch.object(sl, "win_text", return_value="w"), \
+                mock.patch.object(sl.WindowSwitcher, "pair", pair), \
+                mock.patch.object(sl.Engine, "CAMERA_GRACE", 0.6):
+            engine = sl.Engine(log=lambda *_: None, dry_run=True, preview=False, fps=20)
             t = threading.Thread(target=engine.run)
             t.start()
             time.sleep(0.5)
@@ -249,8 +249,8 @@ class SettingsStoreTest(unittest.TestCase):
 
 
 def load_tray():
-    loader = importlib.machinery.SourceFileLoader("gaze_tray", os.path.join(HERE, "gaze_tray.pyw"))
-    tray = importlib.util.module_from_spec(importlib.util.spec_from_loader("gaze_tray", loader))
+    loader = importlib.machinery.SourceFileLoader("sightline_tray", os.path.join(HERE, "sightline_tray.pyw"))
+    tray = importlib.util.module_from_spec(importlib.util.spec_from_loader("sightline_tray", loader))
     loader.exec_module(tray)
     return tray
 

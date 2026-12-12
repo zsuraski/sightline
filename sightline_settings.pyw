@@ -1,14 +1,14 @@
 """
-gaze_settings.pyw - settings window for Gaze Switch.
+sightline_settings.pyw - settings window for Sightline.
 
 Every change is written to settings.json straight away; the running tray app picks it up within a second.
-Opened from the tray icon (Settings...), or on its own with .venv\\Scripts\\pythonw.exe gaze_settings.pyw
+Opened from the tray icon (Settings...), or on its own with .venv\\Scripts\\pythonw.exe sightline_settings.pyw
 """
 import ctypes, tkinter as tk
 from tkinter import ttk
 import settings_store as store
 
-TITLE = "Gaze Switch - Settings"
+TITLE = "Sightline - Settings"
 
 # key, label, min, max, step, format, help text
 SLIDERS = [
@@ -70,7 +70,7 @@ class SettingsWindow:
         row += 1
 
         self.checks = {}
-        for key, label in [("preview", "Show live camera preview (also when Gaze Switch starts)"),
+        for key, label in [("preview", "Show live camera preview (also when Sightline starts)"),
                            ("dry_run", "Dry run - report only, never switch")]:
             v = tk.BooleanVar(value=self.s[key])
             ttk.Checkbutton(frm, text=label, variable=v, command=lambda k=key, v=v: self.set(k, v.get())).grid(
@@ -156,7 +156,7 @@ _mutex = None
 def main():
     global _mutex
     k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
-    _mutex = k32.CreateMutexW(None, False, "Local\\GazeSwitchSettings")  # held until exit
+    _mutex = k32.CreateMutexW(None, False, "Local\\SightlineSettings")  # held until exit
     if k32.GetLastError() == 183:  # already open: bring it forward instead
         h = u32.FindWindowW(None, TITLE)
         if h:

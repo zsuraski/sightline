@@ -1,7 +1,7 @@
 """
-gaze_switch.py - focus the side-by-side window you are looking at, using the webcam.
+sightline.py - focus the side-by-side window you are looking at, using the webcam.
 
-This module holds the whole engine; gaze_tray.pyw (the tray app) and the console version below use it.
+This module holds the whole engine; sightline_tray.pyw (the tray app) and the console version below use it.
 
 Console version:
   Keys in the preview window:   C = recalibrate   SPACE = pause/resume   Q / Esc / X = quit
@@ -19,7 +19,7 @@ Console version:
 import sys
 
 if sys.platform != "win32":
-    sys.exit("Gaze Switch only runs on Windows.")
+    sys.exit("Sightline only runs on Windows.")
 
 import argparse, collections, ctypes, ctypes.wintypes as wt, json, os, threading, time, winsound
 import cv2
@@ -32,8 +32,8 @@ import settings_store
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.path.join(HERE, "face_landmarker.task")
 CALIB = os.path.join(HERE, "calibration.json")
-PREVIEW = "Gaze Switch"
-CALWIN = "Gaze Switch - calibration"
+PREVIEW = "Sightline"
+CALWIN = "Sightline - calibration"
 
 # ================================================================ Win32 helpers
 user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
@@ -183,13 +183,13 @@ class WindowSwitcher:
     """Finds the two windows to switch between and remembers the half + full screen handoff.
 
     Classic split: two different windows visible under the centres of the two halves.
-    Half + full screen: one window covers both points. Only if Gaze Switch itself just switched from a
+    Half + full screen: one window covers both points. Only if Sightline itself just switched from a
     half-screen window to it, looking back to that half's side brings the half window back. Any focus
     change made another way (mouse, keyboard, Alt+Tab) cancels that."""
 
     def __init__(self):
         self.handoff = None   # (half window we switched away from, its side, window we switched to)
-        self.last_set = None  # window Gaze Switch last brought to the front
+        self.last_set = None  # window Sightline last brought to the front
         self.expected = None  # window being brought forward right now (its focus event isn't "manual")
 
     def foreground_changed(self, hwnd):
@@ -228,7 +228,7 @@ _icons = {}
 
 
 def set_window_icon(title):
-    """Give one of our OpenCV windows the Gaze Switch eye instead of the default Windows icon."""
+    """Give one of our OpenCV windows the Sightline eye instead of the default Windows icon."""
     hwnd = user32.FindWindowW(None, title)
     if not hwnd:
         return
@@ -575,7 +575,7 @@ class Engine:
     def _decide(self, look, now):
         """Switch once you've looked at the other side for `dwell` seconds.
 
-        `_side` is the side last switched to. A manual focus change doesn't reset it, so Gaze Switch
+        `_side` is the side last switched to. A manual focus change doesn't reset it, so Sightline
         doesn't fight you: it switches again only once your gaze moves to the other side."""
         if look != self._candidate:
             self._candidate, self._since = look, now

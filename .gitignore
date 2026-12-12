@@ -7,8 +7,10 @@ __pycache__/
 settings.json
 settings.json.tmp
 calibration.json
-gaze_switch.log
-gaze_switch.log.*
+sightline.log
+sightline.log.*
+*.log
+*.log.*
 
 # Editors / OS
 .vscode/

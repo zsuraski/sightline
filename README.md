@@ -1,6 +1,6 @@
-# Gaze Switch
+# Sightline
 
-Focus the window you're looking at. Gaze Switch uses an ordinary webcam to tell whether you are
+Focus the window you're looking at. Sightline uses an ordinary webcam to tell whether you are
 looking at the left or the right half of the screen, and when you have two windows side by side,
 it brings the one you look at to the front, so you can type into it without reaching for the mouse.
 
@@ -9,7 +9,7 @@ Windows 10/11 only. Everything runs locally: no camera image is stored or sent a
 ## How it works
 
 - **Tracking:** Google's [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)
-  finds your face in the webcam image. Gaze Switch combines how far your head is turned with where
+  finds your face in the webcam image. Sightline combines how far your head is turned with where
   your irises sit in your eyes, and a short calibration learns what "left" and "right" look like for you.
 - **Switching:** when you've looked at the other half for a moment, it finds the window there and
   brings it to the front.
@@ -28,13 +28,13 @@ camera starts. It is also off while paused.
 
 ### It doesn't fight you
 
-If you switch windows yourself (mouse, keyboard, Alt+Tab), Gaze Switch keeps out of it. It switches
+If you switch windows yourself (mouse, keyboard, Alt+Tab), Sightline keeps out of it. It switches
 again only when your gaze moves to the other side.
 
 ### Half screen + full screen
 
 If one app fills half the screen and the app you switch to fills the whole screen, looking back
-toward the half-screen app's side brings it back. This works only when Gaze Switch made the
+toward the half-screen app's side brings it back. This works only when Sightline made the
 half-to-full switch itself. If you switch to the full-screen app with the mouse or keyboard, Gaze
 Switch leaves it alone, so you can look anywhere on it.
 
@@ -92,8 +92,8 @@ All settings apply immediately and are saved in `settings.json`.
 | Camera number | 0 | Which webcam to use |
 | Show live camera preview | off | Small preview with the left/right indicator and face-found rate |
 | Dry run | off | Report what it would switch to, but never switch |
-| Start with Windows | off | Adds a per-user startup entry (`HKCU\...\Run\GazeSwitch`) |
-| Shortcut in the Start menu | off | Adds "Gaze Switch" to your Start menu, to start it on demand |
+| Start with Windows | off | Adds a per-user startup entry (`HKCU\...\Run\Sightline`) |
+| Shortcut in the Start menu | off | Adds "Sightline" to your Start menu, to start it on demand |
 
 ### Console version
 
@@ -107,29 +107,29 @@ To try it out or debug it, run it in a console with the preview window:
 
 In the preview: **C** recalibrates, **Space** pauses, **Q**, **Esc** or the window's **X** quits.
 
-## "Gaze Switch" instead of "Python" in Windows
+## "Sightline" instead of "Python" in Windows
 
 Windows names tray icons after the program that runs them, which would normally be "Python".
 `start_tray.bat` runs `make_exe.py` once. That script copies the windowed Python interpreter into
-`.venv\Scripts\GazeSwitch.exe`, renames it in its version info, and gives it the eye icon. Run `make_exe.py` again after
+`.venv\Scripts\Sightline.exe`, renames it in its version info, and gives it the eye icon. Run `make_exe.py` again after
 upgrading Python.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `gaze_switch.py` | Tracking, calibration, window switching (also the console version) |
-| `gaze_tray.pyw` | Tray app |
-| `gaze_settings.pyw` | Settings window |
+| `sightline.py` | Tracking, calibration, window switching (also the console version) |
+| `sightline_tray.pyw` | Tray app |
+| `sightline_settings.pyw` | Settings window |
 | `settings_store.py` | Settings file and start-with-Windows entry |
-| `make_exe.py` | Creates `GazeSwitch.exe` (see above) |
-| `icons.py`, `gaze_switch.ico` | The eye icon: tray images and the icon of its windows and exe |
+| `make_exe.py` | Creates `Sightline.exe` (see above) |
+| `icons.py`, `sightline.ico` | The eye icon: tray images and the icon of its windows and exe |
 | `face_landmarker.task` | MediaPipe face model (Apache 2.0, see `THIRD_PARTY_NOTICES.md`) |
 | `start_tray.bat`, `run.bat` | Launchers that also set up the environment on first run |
 | `tests/` | Automated tests (no webcam needed) |
 
 Created when it runs, and kept out of git: `settings.json`, `calibration.json` and
-`gaze_switch.log`. The log records the titles of the windows it switched to.
+`sightline.log`. The log records the titles of the windows it switched to.
 
 ## Tests
 

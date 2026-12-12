@@ -1,9 +1,9 @@
-"""The Gaze Switch eye: tray icon images and the app icon (gaze_switch.ico) used by its windows and exe."""
+"""The Sightline eye: tray icon images and the app icon (sightline.ico) used by its windows and exe."""
 import os
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ICO = os.path.join(HERE, "gaze_switch.ico")
+ICO = os.path.join(HERE, "sightline.ico")
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 
 COLOURS = {"active": (46, 204, 113), "dry run": (46, 204, 113), "paused": (140, 140, 140),
@@ -27,7 +27,7 @@ def make_icon(status="active", size=64):
 
 
 def ensure_ico():
-    """Path of gaze_switch.ico, creating it if it is missing."""
+    """Path of sightline.ico, creating it if it is missing."""
     if not os.path.exists(ICO):
         make_icon("active", 256).save(ICO, sizes=[(n, n) for n in ICO_SIZES])
     return ICO

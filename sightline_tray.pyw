@@ -1,10 +1,10 @@
 """
-gaze_tray.pyw - Gaze Switch as a tray app (no console window).
+sightline_tray.pyw - Sightline as a tray app (no console window).
 
-Start:  double-click start_tray.bat (or run .venv\\Scripts\\GazeSwitch.exe gaze_tray.pyw)
+Start:  double-click start_tray.bat (or run .venv\\Scripts\\Sightline.exe sightline_tray.pyw)
 Tray icon colour: green = active, grey = paused / idle, orange = no face / camera busy, blue = calibrating.
 Left-click the icon = pause/resume (Ctrl+Alt+G does the same from anywhere).
-Settings... opens gaze_settings.pyw; changes there apply live. The log is gaze_switch.log.
+Settings... opens sightline_settings.pyw; changes there apply live. The log is sightline.log.
 """
 import ctypes, logging, os, subprocess, sys, threading, time
 from logging.handlers import RotatingFileHandler
@@ -15,11 +15,11 @@ sys.path.insert(0, HERE)
 
 import pystray
 from PIL import ImageDraw
-import gaze_switch as gs
+import sightline as sl
 import settings_store as store
 from icons import make_icon
 
-log = logging.getLogger("gaze")
+log = logging.getLogger("sightline")
 
 
 # ---------------------------------------------------------------- icon
@@ -66,11 +66,11 @@ class TrayIcon(pystray.Icon):
 class App:
     def __init__(self):
         self.s = store.load()
-        self.engine = gs.Engine(on_change=self.refresh, log=log.info, notify=self.notify, **self.s)
+        self.engine = sl.Engine(on_change=self.refresh, log=log.info, notify=self.notify, **self.s)
         self.engine.on_switch = self.flash_arrow
         self._flash_until = 0.0
         self.mtime = store.mtime()
-        self.icon = TrayIcon("GazeSwitch", make_icon("starting"), "Gaze Switch - starting", menu=self.menu())
+        self.icon = TrayIcon("Sightline", make_icon("starting"), "Sightline - starting", menu=self.menu())
 
     def apply(self, s):
         for key in store.DEFAULTS:
@@ -86,7 +86,7 @@ class App:
               checked=lambda i: self.engine.paused, default=True),   # default = left-click on the icon
             M("Recalibrate", lambda: self.engine.request_recalibrate()),
             M("Settings...", self.open_settings),
-            M("Open log", lambda: os.startfile(os.path.join(HERE, "gaze_switch.log"))),
+            M("Open log", lambda: os.startfile(os.path.join(HERE, "sightline.log"))),
             pystray.Menu.SEPARATOR,
             M("Quit", self.quit),
         )
@@ -96,7 +96,7 @@ class App:
         return "Face found: -" if r is None else f"Face found: {r:.0%} of last 10 s"
 
     def open_settings(self):
-        subprocess.Popen([store.launcher(), os.path.join(HERE, "gaze_settings.pyw")], cwd=HERE)
+        subprocess.Popen([store.launcher(), os.path.join(HERE, "sightline_settings.pyw")], cwd=HERE)
 
     def watch_settings(self):
         """Pick up changes the settings window writes to settings.json."""
@@ -126,7 +126,7 @@ class App:
         st = self.engine.status
         if time.monotonic() >= self._flash_until:
             self.icon.icon = make_icon(st)
-        self.icon.title = f"Gaze Switch - {st}"
+        self.icon.title = f"Sightline - {st}"
         if self.engine.preview != self.s["preview"]:  # preview closed with X: remember that
             self.s["preview"] = self.engine.preview
             store.save(self.s)
@@ -135,7 +135,7 @@ class App:
     def notify(self, msg):
         log.info(msg)
         try:
-            self.icon.notify(msg, "Gaze Switch")
+            self.icon.notify(msg, "Sightline")
         except Exception:
             pass
 
@@ -149,7 +149,7 @@ class App:
             self.engine.run()
         except Exception:
             log.exception("engine crashed")
-            self.notify("Gaze Switch stopped after an error - see the log.")
+            self.notify("Sightline stopped after an error - see the log.")
 
     def run(self):
         log.info("tray started")
@@ -161,7 +161,7 @@ class App:
 
 
 def setup_logging():
-    handler = RotatingFileHandler(os.path.join(HERE, "gaze_switch.log"), maxBytes=1_000_000, backupCount=1,
+    handler = RotatingFileHandler(os.path.join(HERE, "sightline.log"), maxBytes=1_000_000, backupCount=1,
                                   encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
     log.addHandler(handler)
@@ -174,16 +174,17 @@ _mutex = None
 def already_running():
     """One copy only: a second one couldn't open the camera anyway."""
     global _mutex
-    _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\GazeSwitchTray")  # held until exit
+    _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\SightlineTray")  # held until exit
     return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
 
 
 def main():
     if already_running():
-        ctypes.windll.user32.MessageBoxW(None, "Gaze Switch is already running - look for the eye icon in the tray.",
-                                         "Gaze Switch", 0x40)
+        ctypes.windll.user32.MessageBoxW(None, "Sightline is already running - look for the eye icon in the tray.",
+                                         "Sightline", 0x40)
         return
     setup_logging()
+    store.migrate_old_name()
     if store.startup_enabled():  # keep the Windows startup entry pointing at the current launcher
         store.set_startup(True)
     App().run()

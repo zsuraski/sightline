@@ -5,4 +5,4 @@ if not exist ".venv\Scripts\python.exe" (
     python -m venv .venv || exit /b 1
     ".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt || exit /b 1
 )
-".venv\Scripts\python.exe" gaze_switch.py %*
+".venv\Scripts\python.exe" sightline.py %*
