@@ -103,15 +103,43 @@ def window_rect(h):
     return r.left, r.top, r.right, r.bottom
 
 
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+
+
+def visible_rect(h):
+    """The window's visible frame (GetWindowRect also counts invisible resize borders on Windows 10/11)."""
+    r = wt.RECT()
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r),
+                                                  ctypes.sizeof(r)) != 0:
+        return window_rect(h)
+    return r.left, r.top, r.right, r.bottom
+
+
+def snap_state(h, side):
+    """How window h occupies the screen, seen from `side` ('L'/'R'):
+    'full'    - maximized, or covering the whole work area
+    'snapped' - full height, touching that side's screen edge, 20-80% of the width (Windows snap)
+    None      - anything else, e.g. a window you just placed or resized by hand."""
+    l, t, r, b = work_area()
+    W, H = r - l, b - t
+    tol = max(16, int(0.015 * max(W, H)))
+    x0, y0, x1, y1 = visible_rect(h)
+    full_height = abs(y0 - t) <= tol and abs(y1 - b) <= tol
+    if user32.IsZoomed(h) or (full_height and abs(x0 - l) <= tol and abs(x1 - r) <= tol):
+        return "full"
+    edge = abs(x0 - l) <= tol if side == "L" else abs(x1 - r) <= tol
+    if full_height and edge and 0.2 * W <= x1 - x0 <= 0.8 * W:
+        return "snapped"
+    return None
+
+
 def usable_on_side(h, side, cover):
-    """Window still usable: exists, shown, on this desktop, and still on that side of the screen."""
+    """Window still usable: exists, shown, on this desktop, and still snapped to that side of the screen."""
     if not h or h == cover or not user32.IsWindow(h) or not user32.IsWindowVisible(h):
         return False
     if user32.IsIconic(h) or is_cloaked(h):
         return False
-    l, _, r, _ = work_area()
-    x0, _, x1, _ = window_rect(h)
-    return ((x0 + x1) / 2 < (l + r) / 2) == (side == "L")
+    return snap_state(h, side) == "snapped"
 
 
 def focus(hwnd):
@@ -182,7 +210,9 @@ class WinEvents:
 class WindowSwitcher:
     """Finds the two windows to switch between and remembers the half + full screen handoff.
 
-    Classic split: two different windows visible under the centres of the two halves.
+    Split: two different windows visible under the centres of the two halves, where at least one is
+    snapped to its side and the other is snapped to the other side or fills the screen. Windows merely
+    placed or resized by hand never count, so a window floating over a maximized one is left alone.
     Half + full screen: one window covers both points. Only if Sightline itself just switched from a
     half-screen window to it, looking back to that half's side brings the half window back. Any focus
     change made another way (mouse, keyboard, Alt+Tab) cancels that."""
@@ -203,7 +233,10 @@ class WindowSwitcher:
         y = (t + b) // 2
         wl, wr = window_at(l + (r - l) * 0.25, y), window_at(l + (r - l) * 0.75, y)
         if wl and wr and wl != wr:
-            return wl, wr
+            snap_l, snap_r = snap_state(wl, "L"), snap_state(wr, "R")
+            if "snapped" in (snap_l, snap_r) and snap_l and snap_r:
+                return wl, wr
+            return None, None
         if wl and wl == wr and self.handoff:
             half, side, full = self.handoff
             if full == wl and usable_on_side(half, side, wl):
@@ -453,6 +486,7 @@ class Engine:
         self._tracker, self._tracker_cam, self._cal, self._gaze = None, None, load_calibration(), None
         self._side, self._candidate, self._since = None, None, 0.0
         self._split, self._split_checked, self._no_split_since = True, 0.0, None
+        self._last_pair = None
         try:
             while not self._stopped:
                 tick = time.monotonic()
@@ -531,7 +565,12 @@ class Engine:
         """True if there are two windows to switch between (or the preview is on). Checks the window layout
         a few times a second; that needs no camera."""
         if now - self._split_checked > 0.3:
-            self._split, self._split_checked = self.switcher.pair() != (None, None), now
+            pair = self.switcher.pair()
+            self._split, self._split_checked = pair != (None, None), now
+            if pair != self._last_pair:  # log layout changes, so odd switches can be explained later
+                self._last_pair = pair
+                self.log("layout: " + (f"{win_text(pair[0])[:40]} | {win_text(pair[1])[:40]}"
+                                       if self._split else "no side-by-side windows"))
             if self._split:
                 self._no_split_since = None
             elif self._no_split_since is None:

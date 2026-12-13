@@ -19,6 +19,13 @@ Windows 10/11 only. Everything runs locally: no camera image is stored or sent a
   - A neutral zone in the middle stops it flickering between sides.
   - It does nothing unless two different windows really are side by side.
 
+### Only snapped windows count
+
+A layout counts as side by side only when at least one window is snapped to its side of the screen
+(Win+Left / Win+Right, or Snap layouts, including uneven ones like 2/3 + 1/3), and the other is
+snapped to the other side or fills the screen. A window you've placed or resized by hand never
+counts, so a window floating over a maximized one is left alone.
+
 ### The camera is only on when needed
 
 The camera is used only while two windows are side by side. About 5 seconds after that stops being

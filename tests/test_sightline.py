@@ -111,13 +111,33 @@ class WindowSwitcherTest(unittest.TestCase):
             mock.patch.object(sl, "window_at", side_effect=self._window_at),
             mock.patch.object(sl, "usable_on_side", return_value=True),
             mock.patch.object(sl, "focus", side_effect=self._focus),
+            mock.patch.object(sl, "visible_rect", side_effect=lambda h: self.rects[h]),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        self.rects = {self.HALF: (0, 0, 500, 800), self.FULL: (0, 0, 1000, 800)}  # snapped left / maximized
 
     def _window_at(self, x, y):
-        return self.HALF if self.front == self.HALF and x < 500 else self.FULL
+        x0, _, x1, _ = self.rects[self.HALF]
+        return self.HALF if self.front == self.HALF and x0 <= x < x1 else self.FULL
+
+    def test_window_placed_by_hand_is_not_a_split(self):
+        """The reported case: a window floating over the right half of a maximized one."""
+        self.rects[self.HALF] = (520, 40, 980, 760)
+        self.assertEqual(self.sw.pair(), (None, None))
+
+    def test_window_almost_but_not_snapped(self):
+        self.rects[self.HALF] = (0, 120, 500, 800)  # touches the left edge but isn't full height
+        self.assertEqual(self.sw.pair(), (None, None))
+
+    def test_uneven_snap_counts(self):
+        self.rects[self.HALF] = (0, 0, 660, 800)  # Windows 11 two-thirds snap
+        self.assertEqual(self.sw.pair(), (self.HALF, self.FULL))
+
+    def test_snapped_on_the_right(self):
+        self.rects[self.HALF] = (500, 0, 1000, 800)
+        self.assertEqual(self.sw.pair(), (self.FULL, self.HALF))
 
     def _focus(self, hwnd):
         self.front = hwnd
